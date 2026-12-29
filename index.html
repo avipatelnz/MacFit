@@ -186,6 +186,7 @@ body.dnd{cursor:grabbing}
 .ta{border:1px solid var(--line);border-radius:14px;padding:10px 12px;background:var(--card);font:14px/1.4 ui-monospace,monospace;width:100%;resize:vertical}
 #auth:empty{display:none}
 .auth{max-width:420px;margin:8vh auto 0;padding:26px 22px}
+.lnk{border:0;background:none;color:var(--acc);font-weight:700;padding:4px 0;text-decoration:underline;cursor:pointer;font-size:14px}
 .gbtn{width:100%;min-height:50px;border-radius:999px;border:1px solid var(--line);background:var(--card);display:flex;align-items:center;justify-content:center;gap:10px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,.06)}
 .gbtn svg{width:22px;height:22px}
 .or{display:flex;align-items:center;gap:10px;color:var(--mute);font-size:13px;margin:14px 0}.or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
@@ -501,10 +502,11 @@ function logSheet(o){
 function foodSheet(f,opt={}){
   f=f?{...f,per:{...f.per}}:{id:nid(),name:'',brand:'',serving:'',per:{}};
   const isNew=!S.foods[f.id];
-  let mode=f.piece?'pc':'g';
-  const pw=f.piece&&!f.piece.noW?num(f.piece.g):0;
-  const basis=()=>mode==='pc'?(num($('#fpg').value)||100):100;
-  const shown=k=>{const v=f.per[k];return v===''||v==null?'':r1(num(v)*basis()/100)};
+  /* f.per always holds exact values per 100 g, except for a counted food with no known weight (noW), where it holds values per 1 item */
+  let mode=f.piece?'pc':'g',noW=!!f.piece?.noW;
+  const w=()=>num($('#fpg').value),pn=()=>$('#fpn').value.trim()||'item';
+  const basis=()=>mode==='pc'&&w()?w():100;
+  const disp=k=>{const v=f.per[k];return v===''||v==null?'':r1(num(v)*basis()/100)};
   open(`<h2 class="f">${opt.scanned?'Check the label':f.dir?'From the directory':isNew?'New food':'Edit food'}</h2>
   ${f.dir?'<p class="note">Typical values. Edit them to match your pack, then save it as your own version.</p>':''}
   ${opt.img?`<img class="thumb" src="${opt.img}" alt="Your label photo">`:''}
@@ -515,32 +517,47 @@ function foodSheet(f,opt={}){
   <div class="fld"><span>How do you measure it?</span><div class="seg" id="fmode"><button type="button" data-mode="g" class="${mode==='g'?'on':''}">By weight or volume</button><button type="button" data-mode="pc" class="${mode==='pc'?'on':''}">By count</button></div></div>
   <div class="grid" id="fpc" ${mode==='pc'?'':'hidden'}>
     <label class="fld"><span>One is called</span><input id="fpn" value="${esc(f.piece?.n||'')}" placeholder="egg, slice, scoop"></label>
-    <label class="fld"><span>Weight of one (optional)</span><div class="unit"><input id="fpg" type="number" inputmode="decimal" step="any" value="${pw||''}" placeholder="50"><em>g</em></div></label></div>
-  <label class="fld" id="fsv" ${mode==='pc'?'hidden':''}><span>Serving size (optional)</span><div class="unit"><input id="fs" type="number" inputmode="decimal" step="any" value="${esc(f.serving??'')}"><em>g</em></div></label>
+    <label class="fld"><span>Weight of one</span><div class="unit"><input id="fpg" type="number" inputmode="decimal" step="any" value="${f.piece&&!noW?r1(f.piece.g):''}" placeholder="50"><em>g</em></div></label></div>
+  <p class="note" id="fpnote" hidden></p>
+  <label class="fld"><span>Serving size (optional)</span><div class="unit"><input id="fs" type="number" inputmode="decimal" step="any" value="${esc(f.serving??'')}"><em>g</em></div></label>
   <h3 class="f" style="font-size:20px;margin:6px 0 8px" id="fbas"></h3>
   <div class="grid">${PERF.map(k=>`<label class="fld"><span>${LBL[k]}</span><div class="unit"><input data-per="${k}" type="number" inputmode="decimal" step="any"><em>${UN[k]}</em></div></label>`).join('')}</div>
   <p class="why" id="fmsg"></p>
   <div class="acts">${!isNew?'<button class="btn ghost danger" id="fdel">Delete</button>':''}<button class="btn ghost" id="fsave">Save food</button><button class="btn" id="flog">Save and log</button></div>`);
-  const fill=()=>PERF.forEach(k=>sp.querySelector(`[data-per="${k}"]`).value=shown(k));
-  const pull=()=>{const b=basis();PERF.forEach(k=>{const v=sp.querySelector(`[data-per="${k}"]`).value;f.per[k]=v===''?'':num(v)*100/b})};
-  const lab=()=>{$('#fbas').textContent=mode==='pc'?`Nutrition per 1 ${$('#fpn').value.trim()||'piece'}`:'Nutrition per 100 g (or 100 ml)'};
+  const fill=skip=>PERF.forEach(k=>{const i=sp.querySelector(`[data-per="${k}"]`);if(i!==skip)i.value=disp(k)});
+  const lab=()=>{const n=$('#fpnote');
+    if(mode!=='pc'){$('#fbas').textContent='Nutrition per 100 g (or 100 ml)';n.hidden=true;return}
+    if(w()){$('#fbas').textContent=`Nutrition per 1 ${pn()} (${r1(w())} g)`;n.hidden=!n.dataset.msg;n.textContent=n.dataset.msg||'';return}
+    if(noW){$('#fbas').textContent=`Nutrition per 1 ${pn()}`;n.hidden=false;n.textContent='Weight unknown, so these numbers are per item. Add the weight of one to log it in grams too.';return}
+    $('#fbas').textContent='Nutrition per 100 g (or 100 ml)';n.hidden=false;n.innerHTML=`Add the weight of one ${esc(pn())} to see these per ${esc(pn())}. <button type="button" class="lnk" id="fnow">My numbers are already per 1 ${esc(pn())}</button>`};
+  const toCount=()=>{if(!w()&&!noW){const sv=num($('#fs').value);if(sv){$('#fpg').value=r1(sv);const n=$('#fpnote');n.dataset.msg=`Weight of one set from the serving size (${r1(sv)} g). Change it if a serving is more than one.`}}};
+  if(mode==='pc')toCount();
   fill();lab();
   sp.onchange=async ev=>{if(ev.target.id!=='fph'||!ev.target.files[0])return;try{f.img=await thumb(ev.target.files[0]);$('#fpi').innerHTML=fi(f,'lg')}catch(e){$('#fmsg').textContent='Could not use that photo.'}};
-  sp.oninput=ev=>{if(ev.target.id==='fn'&&!f.img)$('#fpi').innerHTML=fi({name:ev.target.value},'lg');if(ev.target.id==='fpn')lab()};
-  const read=()=>{const name=$('#fn').value.trim();if(!name){$('#fmsg').textContent='Give the food a name.';$('#fn').focus();return null}
-    const b=basis(),per={};PERF.forEach(k=>per[k]=num(sp.querySelector(`[data-per="${k}"]`).value)*100/b);
-    const w=num($('#fpg').value),piece=mode==='pc'?{n:($('#fpn').value.trim()||'piece').slice(0,30),g:w||100,...(w?{}:{noW:true})}:null;
-    const{dir,...rest}=f;return{...rest,name,brand:$('#fb').value.trim(),serving:mode==='pc'?null:(num($('#fs').value)||null),piece,per}};
+  sp.oninput=ev=>{const t=ev.target;
+    if(t.id==='fn'&&!f.img)$('#fpi').innerHTML=fi({name:t.value},'lg');
+    if(t.id==='fpn')lab();
+    if(t.id==='fpg'){$('#fpnote').dataset.msg='';if(noW&&w()){/* per-item values become per 100 g using the new weight */PERF.forEach(k=>{if(f.per[k]!==''&&f.per[k]!=null)f.per[k]=num(f.per[k])*100/w()});noW=false}fill();lab()}
+    if(t.dataset.per){f.per[t.dataset.per]=t.value===''?'':num(t.value)*100/basis()}};
+  const read=()=>{const name=$('#fn').value.trim(),m=$('#fmsg');if(!name){m.textContent='Give the food a name.';$('#fn').focus();return null}
+    let piece=null;if(mode==='pc'){if(w())piece={n:pn().slice(0,30),g:w()};else if(noW)piece={n:pn().slice(0,30),g:100,noW:true};else{m.textContent=`Add the weight of one ${pn()}, or tap "My numbers are already per 1 ${pn()}".`;$('#fpg').focus();return null}}
+    const per={};PERF.forEach(k=>per[k]=num(f.per[k]));
+    const{dir,...rest}=f;return{...rest,name,brand:$('#fb').value.trim(),serving:num($('#fs').value)||null,piece,per}};
   sp.onclick=ev=>{if(ev.target.closest('#fprm')){delete f.img;$('#fpi').innerHTML=fi({name:$('#fn').value},'lg');ev.target.closest('#fprm').remove();return}
-    const md=ev.target.closest('[data-mode]');if(md&&md.dataset.mode!==mode){pull();mode=md.dataset.mode;sp.querySelectorAll('#fmode button').forEach(b=>b.classList.toggle('on',b===md));$('#fpc').hidden=mode!=='pc';$('#fsv').hidden=mode==='pc';fill();lab();if(mode==='pc'&&!$('#fpn').value)$('#fpn').focus()}
+    if(ev.target.closest('#fnow')){noW=true;lab();return}
+    const md=ev.target.closest('[data-mode]');
+    if(md&&md.dataset.mode!==mode){
+      if(md.dataset.mode==='g'&&noW&&!w()){$('#fmsg').textContent='Add the weight of one first, so the numbers can be converted to per 100 g.';$('#fpg').focus();return}
+      mode=md.dataset.mode;$('#fmsg').textContent='';sp.querySelectorAll('#fmode button').forEach(b=>b.classList.toggle('on',b===md));$('#fpc').hidden=mode!=='pc';
+      if(mode==='pc'){toCount();if(!$('#fpn').value)$('#fpn').focus()}fill();lab()}
     if(ev.target.closest('#fdel')){del('foods',f.id);close()}
     if(ev.target.closest('#fsave')){const x=read();if(x){put('foods',x);close()}}
     if(ev.target.closest('#flog')){const x=read();if(x){put('foods',x);logSheet({food:x,meal:opt.meal})}}};
 }
 async function shrink(file){try{const b=await createImageBitmap(file),k=Math.min(1,1600/Math.max(b.width,b.height)),c=document.createElement('canvas');c.width=Math.round(b.width*k);c.height=Math.round(b.height*k);c.getContext('2d').drawImage(b,0,0,c.width,c.height);return await new Promise(r=>c.toBlob(x=>r(x||file),'image/jpeg',.86))}catch(e){return file}}
 const PROMPT=`Read the nutrition facts label in this photo. Reply with JSON only, no other text, in this shape:
-{"name":string,"brand":string,"serving_g":number|null,"per100":{"kcal":number,"protein":number,"carbs":number,"fat":number,"fibre":number,"sugar":number}}
-Rules: values are per 100 g (or per 100 ml). If the label only gives values per serving, convert to per 100 g using the serving weight. If energy is only in kJ, divide by 4.184. carbs is total carbohydrate, fibre is dietary fibre. Use null for anything not on the label. Give a short product name from the packaging if visible, otherwise a plain generic name such as "Pasta". If no nutrition label is visible, reply {"error":"short reason"}.`;
+{"name":string,"brand":string,"serving_g":number|null,"unit":{"name":string,"count":number}|null,"per100":{"kcal":number,"protein":number,"carbs":number,"fat":number,"fibre":number,"sugar":number},"per_serving":{"kcal":number,"protein":number,"carbs":number,"fat":number,"fibre":number,"sugar":number}|null}
+Rules: per100 values are per 100 g (or per 100 ml). per_serving is the values for one serving as printed. If the serving size is a countable item, such as "1 egg", "2 slices (60 g)" or "1 bar", set unit.name to the item in singular (egg, slice, bar) and unit.count to how many items are in one serving; otherwise unit is null. If the label only gives values per serving, convert to per 100 g using the serving weight. If energy is only in kJ, divide by 4.184. carbs is total carbohydrate, fibre is dietary fibre. Use null for anything not on the label. Give a short product name from the packaging if visible, otherwise a plain generic name such as "Pasta". If no nutrition label is visible, reply {"error":"short reason"}.`;
 const KEYS={key:'macfit.gemini.key',model:'macfit.gemini.model'};
 const lsGet=k=>{try{return localStorage.getItem(k)||''}catch(e){return''}},lsSet=(k,v)=>{try{v?localStorage.setItem(k,v):localStorage.removeItem(k)}catch(e){}};
 const b64=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob)});
@@ -573,7 +590,11 @@ async function readLabel(file){
   if(!v||typeof v!=='object')throw new Error('Could not read that photo. Try again.');
   if(v.error)throw new Error('No label found: '+String(v.error).slice(0,120));
   const per={};PERF.forEach(k=>{const n=parseFloat(v.per100?.[k]);per[k]=isFinite(n)?Math.round(n*10)/10:''});
-  return{id:nid(),name:String(v.name||'').slice(0,80),brand:String(v.brand||'').slice(0,60),serving:parseFloat(v.serving_g)||null,per};
+  const sg=parseFloat(v.serving_g)||null,uc=parseFloat(v.unit?.count)||1,un=String(v.unit?.name||'').trim().slice(0,30);let piece=null;
+  if(un){if(sg)piece={n:un,g:Math.round(sg/uc*10)/10};
+    else if(v.per_serving){piece={n:un,g:100,noW:true};PERF.forEach(k=>{const n=parseFloat(v.per_serving[k]);per[k]=isFinite(n)?Math.round(n/uc*10)/10:''})}}
+  if(!piece&&PERF.every(k=>per[k]==='')&&v.per_serving&&sg)PERF.forEach(k=>{const n=parseFloat(v.per_serving[k]);per[k]=isFinite(n)?Math.round(n*100/sg*10)/10:''});
+  return{id:nid(),name:String(v.name||'').slice(0,80),brand:String(v.brand||'').slice(0,60),serving:sg,piece,per};
 }
 function scanSheet(meal){
   open(`<h2 class="f">Scan a label</h2><p class="note">Take a straight, close photo of the nutrition panel. It is read once and saved, so next time you only type the grams.</p>
