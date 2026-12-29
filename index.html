@@ -544,16 +544,30 @@ Rules: values are per 100 g (or per 100 ml). If the label only gives values per 
 const KEYS={key:'macfit.gemini.key',model:'macfit.gemini.model'};
 const lsGet=k=>{try{return localStorage.getItem(k)||''}catch(e){return''}},lsSet=(k,v)=>{try{v?localStorage.setItem(k,v):localStorage.removeItem(k)}catch(e){}};
 const b64=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob)});
+const MODELS=['gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.6-flash','gemini-2.5-flash'];
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const say=t=>{const el=document.getElementById('sstat');if(el)el.textContent=t};
 async function readLabel(file){
-  const key=lsGet(KEYS.key),model=lsGet(KEYS.model)||'gemini-flash-latest';
+  const key=lsGet(KEYS.key),pref=lsGet(KEYS.model);
   if(!key)throw new Error('Add your free Gemini key in Goals, under "Label scanning", to read labels. Or enter the numbers manually.');
-  const img=await shrink(file);let v;
-  let res;try{res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},
-    body:JSON.stringify({contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:img.type||'image/jpeg',data:await b64(img)}}]}],generationConfig:{temperature:0,responseMimeType:'application/json'}})})}
-  catch(e){throw new Error('No connection. Check your internet and try again.')}
-  if(res.status===429)throw new Error('The free Gemini limit is used up for now. Wait a minute and try again.');
-  if(res.status===400||res.status===403)throw new Error('Gemini refused the key. Check it in Goals, under "Label scanning".');
-  if(!res.ok)throw new Error('Gemini could not read it right now (error '+res.status+'). Try again shortly.');
+  const img=await shrink(file),data=await b64(img),chain=[...new Set([pref,...MODELS].filter(Boolean))],t0=Date.now();
+  const body=JSON.stringify({contents:[{parts:[{text:PROMPT},{inline_data:{mime_type:img.type||'image/jpeg',data}}]}],generationConfig:{temperature:0,responseMimeType:'application/json'}});
+  let res=null,busy=false,v;
+  models:for(const model of chain){
+    for(let i=0;i<3;i++){
+      if(Date.now()-t0>40000)break models;
+      try{res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body})}
+      catch(e){throw new Error('No connection. Check your internet and try again.')}
+      if(res.ok)break models;
+      if(res.status===400||res.status===401||res.status===403){let m='';try{m=(await res.json()).error?.message||''}catch(e){}
+        if(/model|not found|not supported/i.test(m)&&!/key/i.test(m))continue models;
+        throw new Error('Gemini refused the key. Check it in Goals, under "Label scanning". If it is right, make a new key at aistudio.google.com/apikey.')}
+      if(res.status===404)continue models;
+      if([429,500,503,504].includes(res.status)){busy=true;say(i<2?'Gemini is busy, trying again…':'Trying another Gemini model…');if(i<2)await sleep(1000*2**i+Math.random()*500);continue}
+      continue models;
+    }
+  }
+  if(!res||!res.ok){if(busy)throw new Error('Gemini is busy right now. Wait a minute and scan again, or enter the numbers manually.');throw new Error('Gemini could not read it right now. Try again shortly, or enter the numbers manually.')}
   try{const j=await res.json(),txt=(j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('');v=JSON.parse((txt.match(/\{[\s\S]*\}/)||['{}'])[0])}
   catch(e){throw new Error('Could not read that photo. Try again with the label flat, close and well lit.')}
   if(!v||typeof v!=='object')throw new Error('Could not read that photo. Try again.');
@@ -568,7 +582,7 @@ function scanSheet(meal){
   <button class="btn ghost" id="sman" style="width:100%">Enter numbers manually</button>`);
   sp.onclick=e=>{if(e.target.closest('#sman'))foodSheet(null,{meal})};
   $('#sfile').onchange=async ev=>{const file=ev.target.files[0];if(!file)return;const st=$('#sst'),url=URL.createObjectURL(file);
-    st.innerHTML=`<img class="thumb" src="${url}" alt="Your label photo"><span class="spin"></span><span>Reading the label…</span>`;
+    st.innerHTML=`<img class="thumb" src="${url}" alt="Your label photo"><span class="spin"></span><span id="sstat">Reading the label…</span>`;
     try{const food=await readLabel(file);if(!sheet.hidden)foodSheet(food,{scanned:true,img:url,meal})}
     catch(e){st.innerHTML=`<img class="thumb" src="${url}" alt="Your label photo">`;const p=document.createElement('p');p.className='why over';p.textContent=e.message;st.append(p)}
     ev.target.value=''};
@@ -653,7 +667,7 @@ function settingsHTML(){
   <div class="two"><button class="btn ghost" id="sout">Sign out</button>${!hasG?'<button class="btn ghost" id="glink">Connect Google</button>':me&&!me.emailVerified?'<button class="btn ghost" id="sver">Resend verification</button>':''}</div>`})()}<p class="why" id="amsg"></p></section>
   <section class="rule"><h3 class="f" style="margin:0 0 4px">Label scanning</h3><p class="note">Labels are read by Google Gemini with your own free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. The key stays on this device only. On the free tier Google may use the photos to improve its products.</p>
   <label class="fld"><span>Gemini API key</span><input id="gkey" type="password" autocomplete="off" placeholder="Paste your key" value="${esc(lsGet(KEYS.key))}"></label>
-  <label class="fld"><span>Model</span><input id="gmod" autocomplete="off" value="${esc(lsGet(KEYS.model)||'gemini-flash-latest')}"></label>
+  <label class="fld"><span>Preferred model (if it is busy, MacFit tries others automatically)</span><input id="gmod" autocomplete="off" value="${esc(lsGet(KEYS.model)||'gemini-3.8-flash')}"></label>
   <button class="btn" id="gsave" style="width:100%">Save scanning settings</button><p class="why" id="gmsg"></p></section>
   <section class="rule"><h3 class="f" style="margin:0 0 4px">Import or back up</h3><p class="note">To bring your foods, log and goals over from the Claude version, open it, go to Goals and tap "Copy my data". Then paste it here.</p>
   <label class="fld"><span>Paste data</span><textarea id="imp" rows="4" class="ta" placeholder='{"foods":…}'></textarea></label>
