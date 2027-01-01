@@ -647,8 +647,7 @@ function parseLabel(raw){
 }
 async function readPhone(file){const w=await getOcr();say('Reading the label…');const img=await prepImage(file).catch(()=>file);const{data}=await w.recognize(img);return parseLabel(data.text||'')}
 async function readLabel(file){
-  const mode=lsGet(KEYS.mode)||'phone';
-  if(mode==='gemini'&&lsGet(KEYS.key)){try{return await Promise.race([readGemini(file),sleep(12000).then(()=>{throw new Error('slow')})])}catch(e){if(/key/i.test(e.message))throw e;say('Gemini is not answering, reading it on your phone instead…')}}
+  if(lsGet(KEYS.key)){say('Reading the label with Gemini…');try{return await Promise.race([readGemini(file),sleep(12000).then(()=>{throw new Error('slow')})])}catch(e){say(/key/i.test(e.message)?'Gemini refused the key, reading it on your phone instead…':'Gemini is not answering, reading it on your phone instead…')}}
   return readPhone(file);
 }
 function scanSheet(meal){
@@ -741,11 +740,10 @@ function settingsHTML(){
   return`<section class="rule" id="acct"><h3 class="f" style="margin:0 0 4px">Account</h3><p class="note">Signed in as <b>${esc(me?.email||'')}</b>${me&&!me.emailVerified?' · email not verified yet':''}. Your data is private to this login.</p>
   ${(()=>{const pv=(me?.providerData||[]).map(x=>x.providerId),hasG=pv.includes('google.com'),hasP=pv.includes('password');return`<p class="note">Sign-in methods: ${[hasG&&'Google',hasP&&'email and password'].filter(Boolean).join(' and ')||'email'}</p>
   <div class="two"><button class="btn ghost" id="sout">Sign out</button>${!hasG?'<button class="btn ghost" id="glink">Connect Google</button>':me&&!me.emailVerified?'<button class="btn ghost" id="sver">Resend verification</button>':''}</div>`})()}<p class="why" id="amsg"></p></section>
-  <section class="rule"><h3 class="f" style="margin:0 0 4px">Label scanning</h3><p class="note">By default your phone reads the label itself: free, no key, and photos never leave your phone. The first scan downloads the reader (a few MB). Curved, shiny or tiny labels may need a few numbers fixed by hand.</p>
-  <div class="fld"><span>Read labels with</span><div class="seg" id="smode">${[['phone','This phone (free)'],['gemini','Gemini (needs key)']].map(([v,l])=>`<button type="button" data-smode="${v}" class="${(lsGet(KEYS.mode)||'phone')===v?'on':''}">${l}</button>`).join('')}</div></div>
-  <details class="per" ${lsGet(KEYS.mode)==='gemini'?'open':''}><summary>Gemini settings (optional)</summary><p class="note">Gemini is often more accurate but can be busy. If it fails, MacFit reads the label on your phone instead. Get a free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. It stays on this device. On the free tier Google may use the photos to improve its products.</p>
+  <section class="rule"><h3 class="f" style="margin:0 0 4px">Label scanning</h3><p class="note">If you save a Gemini key below, MacFit reads labels with Gemini first. If Gemini is busy, slow or fails, or there is no key, your phone reads the label itself: free, no key, and the photo stays on your phone. The phone reader downloads once (a few MB) on first use, and curved, shiny or tiny labels may need a few numbers fixed by hand.</p>
+  <p class="note">Get a free Gemini key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. It stays on this device. On the free tier Google may use the photos to improve its products.</p>
   <label class="fld"><span>Gemini API key</span><input id="gkey" type="password" autocomplete="off" placeholder="Paste your key" value="${esc(lsGet(KEYS.key))}"></label>
-  <label class="fld"><span>Preferred model (if it is busy, MacFit tries others automatically)</span><input id="gmod" autocomplete="off" value="${esc(lsGet(KEYS.model)||'gemini-3.8-flash')}"></label></details>
+  <label class="fld"><span>Preferred Gemini model (if it is busy, MacFit tries others automatically)</span><input id="gmod" autocomplete="off" value="${esc(lsGet(KEYS.model)||'gemini-3.8-flash')}"></label>
   <button class="btn" id="gsave" style="width:100%">Save scanning settings</button><p class="why" id="gmsg"></p></section>
   <section class="rule"><h3 class="f" style="margin:0 0 4px">Import or back up</h3><p class="note">To bring your foods, log and goals over from the Claude version, open it, go to Goals and tap "Copy my data". Then paste it here.</p>
   <label class="fld"><span>Paste data</span><textarea id="imp" rows="4" class="ta" placeholder='{"foods":…}'></textarea></label>
@@ -767,8 +765,7 @@ document.addEventListener('click',async e=>{
   if(q('#sout')){await signOut(auth);return}
   if(q('#glink')){try{await linkWithPopup(me,gprov);await me.reload();$('#amsg').textContent='Google connected. You can now sign in with either.';render(true)}catch(x){$('#amsg').textContent=AERR[x.code]||'Could not connect Google. Try again.'}return}
   if(q('#sver')){try{await sendEmailVerification(me);$('#amsg').textContent='Verification email sent.'}catch(x){$('#amsg').textContent='Could not send it. Try again later.'}return}
-  {const sm=q('[data-smode]');if(sm){document.querySelectorAll('[data-smode]').forEach(b=>b.classList.toggle('on',b===sm));return}}
-  if(q('#gsave')){const mode=document.querySelector('[data-smode].on')?.dataset.smode||'phone',key=$('#gkey').value.trim();lsSet(KEYS.key,key);lsSet(KEYS.model,$('#gmod').value.trim());lsSet(KEYS.mode,mode);$('#gmsg').textContent=mode==='gemini'&&!key?'Saved. Add a Gemini key, or MacFit will use the phone reader.':'Saved on this device.';return}
+  if(q('#gsave')){const key=$('#gkey').value.trim();lsSet(KEYS.key,key);lsSet(KEYS.model,$('#gmod').value.trim());$('#gmsg').textContent=key?'Saved. Scans try Gemini first, then your phone.':'Saved. With no key, your phone reads labels.';return}
   if(q('#expgo')){exportData();return}
   if(q('#impgo')){const m=$('#imsg');m.textContent='Importing…';try{impMsg=await importData($('#imp').value)}catch(x){impMsg=x.message||'Import failed.'}const el=$('#imsg');if(el)el.textContent=impMsg;const t=$('#imp');if(t&&/^Imported/.test(impMsg))t.value='';return}
 });
