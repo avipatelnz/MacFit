@@ -510,7 +510,7 @@ function foodSheet(f,opt={}){
   open(`<h2 class="f">${opt.scanned?'Check the label':f.dir?'From the directory':isNew?'New food':'Edit food'}</h2>
   ${f.dir?'<p class="note">Typical values. Edit them to match your pack, then save it as your own version.</p>':''}
   ${opt.img?`<img class="thumb" src="${opt.img}" alt="Your label photo">`:''}
-  ${opt.scanned?'<p class="note">Read from your photo. Compare with the label and fix anything that looks off.</p>':''}
+  ${opt.scanned?`<p class="note">Read from your photo. Compare with the label and fix anything that looks off.${f.ocr?' Add the food name too.':''}${f.noServ?` No serving size was found. Per serving it read: ${esc(Object.entries(f.servVals).map(([k,v])=>r1(v)+' '+(k==='kcal'?'kcal':UN[k]+' '+LBL[k].toLowerCase())).join(', '))}. Type the serving size in grams and they will fill in below.`:''}</p>`:''}
   <div class="fphoto"><span id="fpi">${fi(f,'lg')}</span><label class="btn ghost sm">${f.img?'Change photo':'Add photo'}<input id="fph" type="file" accept="image/*"></label>${f.img?'<button type="button" class="btn ghost sm danger" id="fprm">Remove</button>':''}</div>
   <label class="fld"><span>Name</span><input id="fn" value="${esc(f.name)}" placeholder="Peanut butter"></label>
   <label class="fld"><span>Brand (optional)</span><input id="fb" value="${esc(f.brand)}"></label>
@@ -538,11 +538,12 @@ function foodSheet(f,opt={}){
     if(t.id==='fn'&&!f.img)$('#fpi').innerHTML=fi({name:t.value},'lg');
     if(t.id==='fpn')lab();
     if(t.id==='fpg'){$('#fpnote').dataset.msg='';if(noW&&w()){/* per-item values become per 100 g using the new weight */PERF.forEach(k=>{if(f.per[k]!==''&&f.per[k]!=null)f.per[k]=num(f.per[k])*100/w()});noW=false}fill();lab()}
+    if(t.id==='fs'&&f.servVals&&num(t.value)>0){PERF.forEach(k=>{if(f.servVals[k]!=null)f.per[k]=f.servVals[k]*100/num(t.value)});fill()}
     if(t.dataset.per){f.per[t.dataset.per]=t.value===''?'':num(t.value)*100/basis()}};
   const read=()=>{const name=$('#fn').value.trim(),m=$('#fmsg');if(!name){m.textContent='Give the food a name.';$('#fn').focus();return null}
     let piece=null;if(mode==='pc'){if(w())piece={n:pn().slice(0,30),g:w()};else if(noW)piece={n:pn().slice(0,30),g:100,noW:true};else{m.textContent=`Add the weight of one ${pn()}, or tap "My numbers are already per 1 ${pn()}".`;$('#fpg').focus();return null}}
     const per={};PERF.forEach(k=>per[k]=num(f.per[k]));
-    const{dir,...rest}=f;return{...rest,name,brand:$('#fb').value.trim(),serving:num($('#fs').value)||null,piece,per}};
+    const{dir,ocr,servVals,...rest}=f;return{...rest,name,brand:$('#fb').value.trim(),serving:num($('#fs').value)||null,piece,per}};
   sp.onclick=ev=>{if(ev.target.closest('#fprm')){delete f.img;$('#fpi').innerHTML=fi({name:$('#fn').value},'lg');ev.target.closest('#fprm').remove();return}
     if(ev.target.closest('#fnow')){noW=true;lab();return}
     const md=ev.target.closest('[data-mode]');
@@ -558,13 +559,13 @@ async function shrink(file){try{const b=await createImageBitmap(file),k=Math.min
 const PROMPT=`Read the nutrition facts label in this photo. Reply with JSON only, no other text, in this shape:
 {"name":string,"brand":string,"serving_g":number|null,"unit":{"name":string,"count":number}|null,"per100":{"kcal":number,"protein":number,"carbs":number,"fat":number,"fibre":number,"sugar":number},"per_serving":{"kcal":number,"protein":number,"carbs":number,"fat":number,"fibre":number,"sugar":number}|null}
 Rules: per100 values are per 100 g (or per 100 ml). per_serving is the values for one serving as printed. If the serving size is a countable item, such as "1 egg", "2 slices (60 g)" or "1 bar", set unit.name to the item in singular (egg, slice, bar) and unit.count to how many items are in one serving; otherwise unit is null. If the label only gives values per serving, convert to per 100 g using the serving weight. If energy is only in kJ, divide by 4.184. carbs is total carbohydrate, fibre is dietary fibre. Use null for anything not on the label. Give a short product name from the packaging if visible, otherwise a plain generic name such as "Pasta". If no nutrition label is visible, reply {"error":"short reason"}.`;
-const KEYS={key:'macfit.gemini.key',model:'macfit.gemini.model'};
+const KEYS={key:'macfit.gemini.key',model:'macfit.gemini.model',mode:'macfit.scan.mode'};
 const lsGet=k=>{try{return localStorage.getItem(k)||''}catch(e){return''}},lsSet=(k,v)=>{try{v?localStorage.setItem(k,v):localStorage.removeItem(k)}catch(e){}};
 const b64=blob=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(blob)});
 const MODELS=['gemini-3.8-flash','gemini-3.5-flash-lite','gemini-3.6-flash','gemini-2.5-flash'];
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const say=t=>{const el=document.getElementById('sstat');if(el)el.textContent=t};
-async function readLabel(file){
+async function readGemini(file){
   const key=lsGet(KEYS.key),pref=lsGet(KEYS.model);
   if(!key)throw new Error('Add your free Gemini key in Goals, under "Label scanning", to read labels. Or enter the numbers manually.');
   const img=await shrink(file),data=await b64(img),chain=[...new Set([pref,...MODELS].filter(Boolean))],t0=Date.now();
@@ -596,8 +597,62 @@ async function readLabel(file){
   if(!piece&&PERF.every(k=>per[k]==='')&&v.per_serving&&sg)PERF.forEach(k=>{const n=parseFloat(v.per_serving[k]);per[k]=isFinite(n)?Math.round(n*100/sg*10)/10:''});
   return{id:nid(),name:String(v.name||'').slice(0,80),brand:String(v.brand||'').slice(0,60),serving:sg,piece,per};
 }
+/* ---------- On-phone label reading (Tesseract.js, no key) ---------- */
+let ocrWorker=null;
+function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=()=>rej(new Error('load'));document.head.append(s)})}
+async function getOcr(){
+  if(!ocrWorker)ocrWorker=(async()=>{if(!window.Tesseract)await loadScript('https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js');
+    return Tesseract.createWorker('eng',1,{logger:m=>{if(m.status==='recognizing text')say(`Reading the label… ${Math.round(m.progress*100)}%`);else if(/load|initializ/.test(m.status||''))say('Getting the label reader ready (first time only)…')}})})();
+  try{return await ocrWorker}catch(e){ocrWorker=null;throw new Error('Could not load the label reader. Check your internet for the first scan, then try again.')}
+}
+async function prepImage(file){const b=await createImageBitmap(file),k=Math.min(2.5,2000/Math.max(b.width,b.height)),c=document.createElement('canvas');c.width=Math.round(b.width*k);c.height=Math.round(b.height*k);
+  const x=c.getContext('2d',{willReadFrequently:true});x.drawImage(b,0,0,c.width,c.height);const im=x.getImageData(0,0,c.width,c.height),d=im.data;let lo=255,hi=0;
+  for(let i=0;i<d.length;i+=4){const g=.299*d[i]+.587*d[i+1]+.114*d[i+2];d[i]=g;if(g<lo)lo=g;if(g>hi)hi=g}
+  const sc=255/Math.max(40,hi-lo);for(let i=0;i<d.length;i+=4){const g=Math.max(0,Math.min(255,(d[i]-lo)*sc));d[i]=d[i+1]=d[i+2]=g}
+  x.putImageData(im,0,0);return c}
+const NUTS=[['kcal',/energy|calorie|kcal|\bkj\b/],['protein',/protein/],['fat',/\bfat\b/],['carbs',/carbohydrate|\bcarbs?\b/],['sugar',/sugar/],['fibre',/fib(re|er)/]];
+const SKIP={fat:/saturat|trans|mono|poly/,carbs:/sugar|fib/,sugar:/added|alcohol/,kcal:/from fat/};
+function parseLabel(raw){
+  const txt=raw.replace(/\r/g,'').replace(/[|\[\]{}]/g,' ').replace(/(\d),(\d)/g,'$1.$2').replace(/(\d)\s+\.\s*(\d)/g,'$1.$2');
+  const lines=txt.split('\n').map(l=>l.trim().toLowerCase()).filter(Boolean);
+  const sIdx=lines.findIndex(l=>/serving size|serve size/.test(l));const sLine=sIdx>=0?lines[sIdx]:'';
+  const sgM=sLine.match(/(\d+(?:\.\d+)?)\s*(g|ml)\b/);let sg=sgM?+sgM[1]:null;if(sg&&sg>2000)sg=null;
+  let unit=null;const cm=sLine.replace(/.*?siz(e|es)[:\s-]*/,'').match(/^(\d+(?:\.\d+)?|one|two|three)\s*(?:x\s*)?(?:large |medium |small |whole |pieces? of )?([a-z]{3,})/);
+  if(cm&&!/^(g|gm|grams?|ml|millilitres?|oz|ounces?|cups?|tbsp|tsp|tablespoons?|teaspoons?|serves?|servings?|scoops? of)$/.test(cm[2])){const n={one:1,two:2,three:3}[cm[1]]||+cm[1];unit={name:cm[2].replace(/ies$/,'y').replace(/(ch|sh|x)es$/,'$1').replace(/([^s])s$/,'$1'),count:n||1}}
+  const head=lines.find(l=>/100\s*(g|ml)/.test(l)&&/serv/.test(l))||'';const has100=lines.some((l,i)=>i!==sIdx&&/100\s*(g|ml)/.test(l));
+  const servFirst=head?head.indexOf('serv')<head.search(/100\s*(g|ml)/):true;const hasServ=/per serv|quantity per serv|amount per serv|per portion/.test(txt.toLowerCase())||!has100;
+  const num1=(s,u)=>{if(!u&&/^\d+\.\d9$/.test(s))s=s.slice(0,-1);if(/^0\d$/.test(s))s='0.'+s[1];return+s};
+  const per100={},perServ={},found=new Set();
+  for(const[k,re]of NUTS){for(const l of lines){if(!re.test(l)||(SKIP[k]&&SKIP[k].test(l))||found.has(k))continue;
+    const toks=[...l.matchAll(/(\d+(?:\.\d+)?)\s*(kj|kcal|cal|mg|g|%)?/g)].filter(m=>m[2]!=='%').map(m=>({v:m[1],u:m[2]||''}));
+    let vals;
+    if(k==='kcal'){const kc=toks.filter(t=>/cal/.test(t.u)).map(t=>+t.v);
+      if(kc.length)vals=kc;else if(/cal/.test(l))vals=toks.filter(t=>t.u!=='kj').map(t=>+t.v);else vals=toks.map(t=>+t.v/4.184)}
+    else vals=toks.filter(t=>t.u!=='mg').map(t=>num1(t.v,t.u));
+    vals=vals.filter(v=>isFinite(v)&&v<5000);if(!vals.length)continue;found.add(k);
+    if(vals.length>=2){let[a,b]=servFirst?[vals[0],vals[1]]:[vals[1],vals[0]];
+      if(sg&&k!=='kcal'){const r=sg/100;let best=[a,b],bd=Infinity;for(const x of[a,a/10,a/100])for(const y of[b,b/10,b/100]){if(y>100)continue;const d=Math.abs(x-y*r)/(Math.max(x,y*r)||1)+(x!==a)*.01+(y!==b)*.01;if(d<bd){bd=d;best=[x,y]}}[a,b]=best}
+      perServ[k]=a;per100[k]=b;
+      if(k==='kcal'&&b>0&&a>0){const rE=a/b;if(rE>.02&&rE<20&&(!sg||Math.abs(sg/100-rE)/rE>.25))sg=Math.round(rE*1000)/10}}
+    else if(has100&&!hasServ)per100[k]=vals[0];else perServ[k]=vals[0];}}
+  if(found.size<2)throw new Error('Could not find the numbers on that label. Try a closer, flatter photo in good light, or enter them manually.');
+  const fix=(k,v)=>{if(k!=='kcal')while(v>100)v/=10;return Math.round(v*10)/10};
+  const per={};let piece=null,fromServ=false;
+  if(per100.sugar!=null&&per100.carbs!=null)while(per100.sugar>per100.carbs*1.05&&per100.sugar>1)per100.sugar/=10;
+  if(perServ.sugar!=null&&perServ.carbs!=null)while(perServ.sugar>perServ.carbs*1.05&&perServ.sugar>1)perServ.sugar/=10;
+  PERF.forEach(k=>{if(per100[k]!=null)per[k]=fix(k,per100[k]);else if(perServ[k]!=null&&sg){per[k]=fix(k,perServ[k]*100/sg);fromServ=true}else per[k]=''});
+  if(unit){if(sg)piece={n:unit.name,g:Math.round(sg/unit.count*10)/10};else if(Object.keys(perServ).length&&!Object.keys(per100).length){piece={n:unit.name,g:100,noW:true};PERF.forEach(k=>{per[k]=perServ[k]!=null?Math.round(perServ[k]/unit.count*10)/10:''})}}
+  const noServ=!piece&&!sg&&!Object.keys(per100).length;
+  return{id:nid(),name:'',brand:'',serving:sg,piece,per,ocr:true,...(noServ||fromServ&&!Object.keys(per100).length?{servVals:perServ}:{}),...(noServ?{noServ:true}:{})};
+}
+async function readPhone(file){const w=await getOcr();say('Reading the label…');const img=await prepImage(file).catch(()=>file);const{data}=await w.recognize(img);return parseLabel(data.text||'')}
+async function readLabel(file){
+  const mode=lsGet(KEYS.mode)||'phone';
+  if(mode==='gemini'&&lsGet(KEYS.key)){try{return await Promise.race([readGemini(file),sleep(12000).then(()=>{throw new Error('slow')})])}catch(e){if(/key/i.test(e.message))throw e;say('Gemini is not answering, reading it on your phone instead…')}}
+  return readPhone(file);
+}
 function scanSheet(meal){
-  open(`<h2 class="f">Scan a label</h2><p class="note">Take a straight, close photo of the nutrition panel. It is read once and saved, so next time you only type the grams.</p>
+  open(`<h2 class="f">Scan a label</h2><p class="note">Take a straight, close photo of just the nutrition panel, flat and in good light. It is read once and saved, so next time you only type the grams.</p>
   <label class="drop"><input id="sfile" type="file" accept="image/*" capture="environment"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="3.5"/></svg><b>Take or choose a photo</b><small>Nutrition panel, flat and in focus</small></label>
   <div class="status" id="sst" aria-live="polite"></div>
   <button class="btn ghost" id="sman" style="width:100%">Enter numbers manually</button>`);
@@ -686,9 +741,11 @@ function settingsHTML(){
   return`<section class="rule" id="acct"><h3 class="f" style="margin:0 0 4px">Account</h3><p class="note">Signed in as <b>${esc(me?.email||'')}</b>${me&&!me.emailVerified?' · email not verified yet':''}. Your data is private to this login.</p>
   ${(()=>{const pv=(me?.providerData||[]).map(x=>x.providerId),hasG=pv.includes('google.com'),hasP=pv.includes('password');return`<p class="note">Sign-in methods: ${[hasG&&'Google',hasP&&'email and password'].filter(Boolean).join(' and ')||'email'}</p>
   <div class="two"><button class="btn ghost" id="sout">Sign out</button>${!hasG?'<button class="btn ghost" id="glink">Connect Google</button>':me&&!me.emailVerified?'<button class="btn ghost" id="sver">Resend verification</button>':''}</div>`})()}<p class="why" id="amsg"></p></section>
-  <section class="rule"><h3 class="f" style="margin:0 0 4px">Label scanning</h3><p class="note">Labels are read by Google Gemini with your own free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. The key stays on this device only. On the free tier Google may use the photos to improve its products.</p>
+  <section class="rule"><h3 class="f" style="margin:0 0 4px">Label scanning</h3><p class="note">By default your phone reads the label itself: free, no key, and photos never leave your phone. The first scan downloads the reader (a few MB). Curved, shiny or tiny labels may need a few numbers fixed by hand.</p>
+  <div class="fld"><span>Read labels with</span><div class="seg" id="smode">${[['phone','This phone (free)'],['gemini','Gemini (needs key)']].map(([v,l])=>`<button type="button" data-smode="${v}" class="${(lsGet(KEYS.mode)||'phone')===v?'on':''}">${l}</button>`).join('')}</div></div>
+  <details class="per" ${lsGet(KEYS.mode)==='gemini'?'open':''}><summary>Gemini settings (optional)</summary><p class="note">Gemini is often more accurate but can be busy. If it fails, MacFit reads the label on your phone instead. Get a free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. It stays on this device. On the free tier Google may use the photos to improve its products.</p>
   <label class="fld"><span>Gemini API key</span><input id="gkey" type="password" autocomplete="off" placeholder="Paste your key" value="${esc(lsGet(KEYS.key))}"></label>
-  <label class="fld"><span>Preferred model (if it is busy, MacFit tries others automatically)</span><input id="gmod" autocomplete="off" value="${esc(lsGet(KEYS.model)||'gemini-3.8-flash')}"></label>
+  <label class="fld"><span>Preferred model (if it is busy, MacFit tries others automatically)</span><input id="gmod" autocomplete="off" value="${esc(lsGet(KEYS.model)||'gemini-3.8-flash')}"></label></details>
   <button class="btn" id="gsave" style="width:100%">Save scanning settings</button><p class="why" id="gmsg"></p></section>
   <section class="rule"><h3 class="f" style="margin:0 0 4px">Import or back up</h3><p class="note">To bring your foods, log and goals over from the Claude version, open it, go to Goals and tap "Copy my data". Then paste it here.</p>
   <label class="fld"><span>Paste data</span><textarea id="imp" rows="4" class="ta" placeholder='{"foods":…}'></textarea></label>
@@ -710,7 +767,8 @@ document.addEventListener('click',async e=>{
   if(q('#sout')){await signOut(auth);return}
   if(q('#glink')){try{await linkWithPopup(me,gprov);await me.reload();$('#amsg').textContent='Google connected. You can now sign in with either.';render(true)}catch(x){$('#amsg').textContent=AERR[x.code]||'Could not connect Google. Try again.'}return}
   if(q('#sver')){try{await sendEmailVerification(me);$('#amsg').textContent='Verification email sent.'}catch(x){$('#amsg').textContent='Could not send it. Try again later.'}return}
-  if(q('#gsave')){lsSet(KEYS.key,$('#gkey').value.trim());lsSet(KEYS.model,$('#gmod').value.trim());$('#gmsg').textContent='Saved on this device.';return}
+  {const sm=q('[data-smode]');if(sm){document.querySelectorAll('[data-smode]').forEach(b=>b.classList.toggle('on',b===sm));return}}
+  if(q('#gsave')){const mode=document.querySelector('[data-smode].on')?.dataset.smode||'phone',key=$('#gkey').value.trim();lsSet(KEYS.key,key);lsSet(KEYS.model,$('#gmod').value.trim());lsSet(KEYS.mode,mode);$('#gmsg').textContent=mode==='gemini'&&!key?'Saved. Add a Gemini key, or MacFit will use the phone reader.':'Saved on this device.';return}
   if(q('#expgo')){exportData();return}
   if(q('#impgo')){const m=$('#imsg');m.textContent='Importing…';try{impMsg=await importData($('#imp').value)}catch(x){impMsg=x.message||'Import failed.'}const el=$('#imsg');if(el)el.textContent=impMsg;const t=$('#imp');if(t&&/^Imported/.test(impMsg))t.value='';return}
 });
